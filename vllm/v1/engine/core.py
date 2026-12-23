@@ -137,6 +137,7 @@ _R = TypeVar("_R")  # Return type for collective_rpc
 class EngineCore:
     """Inner loop of vLLM's Engine."""
 
+    # [学习] 启动第 11.3 步: 最上面的父类, 真正做事的地方: 加载模型, 准备 KV cache, 创建 Scheduler
     def __init__(
         self,
         vllm_config: VllmConfig,
@@ -170,6 +171,7 @@ class EngineCore:
         self._weight_version = "default"
 
         # Setup Model.
+        # [学习] 启动第 11.4 步从这里进去: 让 worker 把模型放进显卡 (搭空壳, 填权重)
         self.model_executor = executor_class(vllm_config)
         self._pooler_config_logged = False
         if executor_fail_callback is not None:
@@ -184,6 +186,7 @@ class EngineCore:
             measure_encoder_output_widths(vllm_config, self.collective_rpc)
 
             # Setup KV Caches and update CacheConfig after profiling.
+            # [学习] 启动第 11.7 步从这里进去: 准备 KV cache
             kv_cache_config = self._initialize_kv_caches(vllm_config)
         except BaseException:
             # Otherwise module-level state keeps an in-process model alive.
@@ -201,6 +204,7 @@ class EngineCore:
             kv_cache_config, vllm_config
         )
 
+        # [学习] KV cache 准备好了, 把 block 的数量交给 Scheduler, 以后由它分给每个请求
         self.scheduler: SchedulerInterface = Scheduler(
             vllm_config=vllm_config,
             kv_cache_config=kv_cache_config,
@@ -292,11 +296,13 @@ class EngineCore:
         # environment variable overrides after this point)
         enable_envs_cache()
 
+    # [学习] 启动第 11.7 步: 准备 KV cache. 算出显存里能放多少个 block, 再把这块显存准备好
     @instrument(span_name="Prepare model")
     def _initialize_kv_caches(self, vllm_config: VllmConfig) -> KVCacheConfig:
         start = time.time()
 
         # Get all kv cache needed by the model
+        # [学习] 先问模型: 哪些层要 KV cache, 每层要多大
         layer_configs = self.model_executor.get_kv_cache_layer_configs()
         mamba_block_size = resolve_mamba_block_size(vllm_config, layer_configs)
         if mamba_block_size is not None:
@@ -338,6 +344,7 @@ class EngineCore:
             else:
                 # Profiles the peak memory usage of the model to determine how
                 # much memory can be allocated for kv cache.
+                # [学习] 启动第 11.8 步从这里进去: 用假数据跑一次, 估算能留多少显存给 KV cache
                 available_gpu_memory = self.model_executor.determine_available_memory()
                 self.available_gpu_memory_for_kv_cache = available_gpu_memory[0]
         else:
@@ -349,6 +356,7 @@ class EngineCore:
         # Track max_model_len before KV cache config to detect auto-fit changes
         max_model_len_before = vllm_config.model_config.max_model_len
 
+        # [学习] 可用显存 / 一个 block 的大小 = block 的数量
         scheduler_kv_cache_config, worker_configs = plan_kv_cache(
             vllm_config, layer_configs, available_gpu_memory, global_kv_cache_groups
         )
@@ -396,17 +404,21 @@ class EngineCore:
             config.hash_block_size = hash_block_size
             config.cache_hit_alignment_tokens = cache_hit_alignment_tokens
 
+        # [学习] 在显卡上准备 KV cache. extensible 打开时先占地址, 只放很少的真实显存
         self.model_executor.initialize_from_config(worker_configs)
         compilation_times = []
         if not envs.VLLM_ELASTIC_EP_SCALE_UP_LAUNCH:
+            # [学习] 启动第 11.9 步: 预热. 先编译和试跑, 这样第一个用户不用等
             compilation_times = self.model_executor.compile_or_warm_up_model()
         if extensible:
+            # [学习] 预热完, 按实际剩下的显存定下 block 的最终数量
             num_blocks = finalize_extensible_kv_cache(
                 vllm_config, scheduler_kv_cache_config, compilation_times
             )
             max_model_len = vllm_config.model_config.max_model_len
             if max_model_len != max_model_len_after:
                 self.collective_rpc("update_max_model_len", args=(max_model_len,))
+            # [学习] 按最终数量补上真实显存
             self.model_executor.extend_kv_cache(num_blocks)
 
         kv_transfer_config = vllm_config.kv_transfer_config
@@ -1384,6 +1396,7 @@ class EngineCoreProc(EngineCore):
     # Whether _report_idle() last reported the engine as idle.
     _reported_idle = False
 
+    # [学习] 启动第 11.2 步: 先和启动它的那一边打招呼, 再让父类 EngineCore 加载模型
     @instrument(span_name="EngineCoreProc init")
     def __init__(
         self,
@@ -1426,6 +1439,7 @@ class EngineCoreProc(EngineCore):
             self.tensor_ipc_receiver = TensorIpcReceiver(tensor_queue)
             logger.info("Using tensor IPC queue for multimodal tensor sharing")
 
+        # [学习] 进入 with 时发 HELLO, 离开 with 时发 READY (第 12 步). 加载模型在 with 里面, 所以做完才报告
         with self._perform_handshakes(
             handshake_address,
             identity,
@@ -1458,6 +1472,7 @@ class EngineCoreProc(EngineCore):
                 kv_events_config._frontend_endpoint = addresses.kv_events
             self._init_data_parallel(vllm_config)
 
+            # [学习] 启动第 11.3 步从这里进去. 这一句最久: 加载模型和准备 KV cache 都在里面
             super().__init__(
                 vllm_config,
                 executor_class,
@@ -1595,6 +1610,7 @@ class EngineCoreProc(EngineCore):
         # Update config which may have changed from the handshake
         vllm_config.__post_init__()
 
+    # [学习] 启动第 12 步: 和启动它的那一边通信: 先说 HELLO, 准备好了再说 READY
     @contextmanager
     def _perform_handshake(
         self,
@@ -1615,9 +1631,11 @@ class EngineCoreProc(EngineCore):
             bind=False,
         ) as handshake_socket:
             # Register engine with front-end.
+            # [学习] 发 HELLO, 拿到以后收发请求要用的地址
             addresses = self.startup_handshake(
                 handshake_socket, local_client, headless, parallel_config_to_update
             )
+            # [学习] 停在这里, 等 with 里面的事做完 (加载模型, 准备 KV cache, 预热)
             yield addresses
 
             # Send ready message.
@@ -1642,6 +1660,7 @@ class EngineCoreProc(EngineCore):
                     vllm_config.parallel_config.eplb_config.num_redundant_experts
                 )
 
+            # [学习] 发出 READY: 我好了. 第 12.1 步在等的就是它
             handshake_socket.send(msgspec.msgpack.encode(ready_msg))
 
     @staticmethod
