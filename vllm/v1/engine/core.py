@@ -404,21 +404,21 @@ class EngineCore:
             config.hash_block_size = hash_block_size
             config.cache_hit_alignment_tokens = cache_hit_alignment_tokens
 
-        # [学习] 在显卡上准备 KV cache. extensible 打开时先占地址, 只放很少的真实显存
+        # [学习] 启动第 11.9 步: 先占好 KV cache 的地址, 只放很少的真实显存
         self.model_executor.initialize_from_config(worker_configs)
         compilation_times = []
         if not envs.VLLM_ELASTIC_EP_SCALE_UP_LAUNCH:
-            # [学习] 启动第 11.9 步: 预热. 先编译和试跑, 这样第一个用户不用等
+            # [学习] 启动第 11.10 步: 预热. 先编译和试跑, 这样第一个用户不用等
             compilation_times = self.model_executor.compile_or_warm_up_model()
         if extensible:
-            # [学习] 预热完, 按实际剩下的显存定下 block 的最终数量
+            # [学习] 启动第 11.11 步: 预热完, 按实际剩下的显存定下 block 的最终数量
             num_blocks = finalize_extensible_kv_cache(
                 vllm_config, scheduler_kv_cache_config, compilation_times
             )
             max_model_len = vllm_config.model_config.max_model_len
             if max_model_len != max_model_len_after:
                 self.collective_rpc("update_max_model_len", args=(max_model_len,))
-            # [学习] 按最终数量补上真实显存
+            # [学习] 启动第 11.12 步: 按最终数量补上真实显存
             self.model_executor.extend_kv_cache(num_blocks)
 
         kv_transfer_config = vllm_config.kv_transfer_config
@@ -1899,6 +1899,7 @@ class EngineCoreProc(EngineCore):
         return self.shutdown_state == EngineShutdownState.RUNNING
 
     @fault_tolerant_wrapper
+    # [学习] 请求第 4 步: 每转一圈算一轮. Thinker 每圈写出一个字; Talker 和 Code2Wav 的进程也转这个循环
     def run_busy_loop(self):
         """Core busy loop of the EngineCore."""
         while self._handle_shutdown():
@@ -1925,6 +1926,7 @@ class EngineCoreProc(EngineCore):
             )
             self.output_queue.put_nowait((-1, EngineCoreOutputs(scheduler_stats=stats)))
 
+    # [学习] 请求第 4.1 步: 看有没有新请求. 没事可做时就停在这里等
     def _process_input_queue(self):
         """Exits when an engine step needs to be performed."""
         # Inputs deferred during the last step precede anything still queued.

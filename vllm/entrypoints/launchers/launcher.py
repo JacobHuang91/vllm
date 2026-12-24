@@ -286,6 +286,7 @@ async def serve_http(
         if engine_client is not None
         else None
     )
+    # [学习] 请求第 1 步: 启动第 14.3 步会走到这里, 打开网页服务器, 以后一直等请求. 请求来了, 按网址找到接口函数
     server_task = loop.create_task(server.serve(sockets=[sock] if sock else None))
 
     ssl_cert_refresher = (

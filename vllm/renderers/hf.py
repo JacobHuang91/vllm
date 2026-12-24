@@ -1385,6 +1385,7 @@ class HfRenderer(BaseHfRenderer[HfTokenizer]):
 
         return conversation, prompt
 
+    # [学习] 请求第 1.5 步: 读出声音和图片 (base64 变回波形), 对话套进模板
     async def render_messages_async(
         self,
         messages: list[ChatCompletionMessageParam],

@@ -1188,6 +1188,7 @@ class BaseRenderer(ABC, Generic[_T]):
 
         return mm_uuid_items
 
+    # [学习] 请求第 1.6 步: 声音变成频谱, 并在 token 里给它占好位置. 在另一个线程里算
     def _process_multimodal(
         self,
         prompt: list[int],
